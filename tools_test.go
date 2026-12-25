@@ -116,6 +116,29 @@ tasks:
 	}
 }
 
+// go-task runs deps in parallel on one writer: no line may be lost.
+func TestRunTaskKeepsOutputOfParallelDeps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Taskfile.yml"), `version: "3"
+tasks:
+  a: {cmds: ["seq 1 20000"]}
+  b: {cmds: ["seq 1 20000"]}
+  c: {cmds: ["seq 1 20000"]}
+  d: {cmds: ["seq 1 20000"]}
+  all: {desc: x, deps: [a, b, c, d]}
+`)
+	for run := range 5 {
+		res, err := RunTask(context.Background(), dir, "all", "", nil, 0, testLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(resultText(res), "\n"); lines != 80000 {
+			t.Fatalf("run %d: got %d lines, want 80000", run, lines)
+		}
+	}
+}
+
 // Regression: "a:b" and "a_b" both sanitize to "a_b". The first task in
 // task-list order keeps the name (go-task lists root tasks before namespaced
 // ones, so the task literally named "a_b" wins); the other is reported.

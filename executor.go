@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	task "github.com/go-task/task/v3"
@@ -18,7 +19,7 @@ import (
 // RunTask executes a single task by its Taskfile name (not the sanitized tool name), capturing its output.
 // A timeout > 0 bounds the run; on expiry the task's processes are killed via the context.
 func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string]string, timeout time.Duration, logger *slog.Logger) (*mcp.CallToolResult, error) {
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr syncBuffer
 
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -30,7 +31,7 @@ func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string
 		Dir:     dir,
 		Stdout:  &stdout,
 		Stderr:  &stderr,
-		Stdin:   io.NopCloser(strings.NewReader("")),
+		Stdin:   emptyStdin{},
 		Silent:  true,
 		Timeout: taskfileLoadTimeout, // Taskfile loading only; the run is bounded by ctx above
 	}
@@ -82,6 +83,32 @@ func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string
 		},
 	}, nil
 }
+
+// syncBuffer is a bytes.Buffer safe for concurrent use: go-task runs deps in
+// parallel on the same writer.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// Bytes returns a copy of what has been written so far.
+func (b *syncBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
+}
+
+// emptyStdin is at end of file and has no state, so parallel commands can
+// share it.
+type emptyStdin struct{}
+
+func (emptyStdin) Read([]byte) (int, error) { return 0, io.EOF }
 
 func combineOutput(stdout, stderr []byte) string {
 	var parts []string
