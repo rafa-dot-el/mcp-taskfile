@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -200,12 +201,29 @@ func tasksChanged(old, new_ []TaskInfo) bool {
 	return false
 }
 
+// replaceToolsLocked registers tasks over the current tools and removes only the
+// names that are gone, so a client never sees a partial list.
 func (s *Server) replaceToolsLocked(tasks []TaskInfo) {
-	s.clearToolsLocked()
+	previous := s.toolKeys
+	s.toolKeys = nil
 	s.tasks = append([]TaskInfo(nil), tasks...)
 	for _, t := range tasks {
-		s.registerTool(t)
+		s.registerTool(t) // AddTool replaces a tool of the same name
 	}
+	if gone := removedNames(previous, s.toolKeys); len(gone) > 0 {
+		s.mcp.RemoveTools(gone...)
+	}
+}
+
+// removedNames returns the names in previous that are not in current.
+func removedNames(previous, current []string) []string {
+	var gone []string
+	for _, name := range previous {
+		if !slices.Contains(current, name) {
+			gone = append(gone, name)
+		}
+	}
+	return gone
 }
 
 func (s *Server) clearToolsLocked() {

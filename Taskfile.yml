@@ -21,7 +21,7 @@ vars:
   PURE_FUNCS: >-
     combineOutput parseLogLevel renderLogLevel sanitizeToolName dedupeToolNames
     tasksChanged normalizedTaskInfo taskInfoEqual normalizeTaskfilePath
-    shouldReloadForEvent isRootTaskfileName
+    shouldReloadForEvent isRootTaskfileName removedNames
 
 tasks:
   default:

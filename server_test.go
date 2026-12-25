@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -497,6 +499,77 @@ func TestWatcherLoadsIncludeCreatedLater(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "inc", "Taskfile.yml"), taskfileWith("late"))
 			waitForTool(t, srv, "i_late")
 		})
+	}
+}
+
+// A client listing during reloads sees every tool that stays.
+func TestServerReloadNeverHidesTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const kept = 60
+	write := func(desc string) {
+		var b strings.Builder
+		b.WriteString("version: \"3\"\ntasks:\n")
+		for i := range kept {
+			fmt.Fprintf(&b, "  t%d: {desc: %s}\n", i, desc)
+		}
+		writeFile(t, filepath.Join(dir, "Taskfile.yml"), b.String())
+	}
+	write("v")
+	srv := NewServer(dir, testLogger())
+	if err := srv.LoadTools(); err != nil {
+		t.Fatal(err)
+	}
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := srv.mcp.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = serverSession.Close() }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	clientSession, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = clientSession.Close() }()
+
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		for i := range 40 {
+			write(fmt.Sprintf("v%d", i))
+			if _, err := srv.ReloadTools(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	defer func() { <-reloaded }()
+
+	for {
+		select {
+		case <-reloaded:
+			return
+		default:
+		}
+		res, err := clientSession.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Tools) != kept {
+			t.Fatalf("listed %d tools during a reload, want %d", len(res.Tools), kept)
+		}
+	}
+}
+
+func TestRemovedNames(t *testing.T) {
+	got := removedNames([]string{"a", "b", "c"}, []string{"c", "d", "a"})
+	if !equalStringSlices(got, []string{"b"}) {
+		t.Errorf("removedNames = %v, want [b]", got)
+	}
+	if got := removedNames(nil, []string{"a"}); len(got) != 0 {
+		t.Errorf("removedNames(nil, ...) = %v, want none", got)
 	}
 }
 
