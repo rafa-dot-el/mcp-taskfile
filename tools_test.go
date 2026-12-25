@@ -139,6 +139,66 @@ tasks:
 	}
 }
 
+// A child of a script can outlive the signalled process and keep the output
+// pipe open; RunTask must still return shortly after its context ends.
+func TestRunTaskReturnsWhenChildHoldsOutput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Taskfile.yml"), `version: "3"
+tasks:
+  held:
+    desc: "Child keeps the pipe open"
+    cmds:
+      - bash -c 'echo started; sleep 8; true'
+`)
+	const after = 300 * time.Millisecond
+
+	cases := []struct {
+		name, want string
+		timeout    time.Duration
+		context    func() (context.Context, context.CancelFunc)
+	}{
+		{
+			name: "timeout", want: "timed out after 300ms", timeout: after,
+			context: func() (context.Context, context.CancelFunc) {
+				return context.WithCancel(context.Background())
+			},
+		},
+		{
+			name: "cancellation", want: "context canceled",
+			context: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				time.AfterFunc(after, cancel)
+				return ctx, cancel
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := tc.context()
+			defer cancel()
+
+			start := time.Now()
+			res, err := RunTask(ctx, dir, "held", "", nil, tc.timeout, testLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if late := time.Since(start) - after; late > 3*time.Second {
+				t.Errorf("returned %s after the context ended, want at most 3s", late)
+			}
+			if !res.IsError {
+				t.Error("expected an error result")
+			}
+			for _, want := range []string{tc.want, "started"} {
+				if !strings.Contains(resultText(res), want) {
+					t.Errorf("result = %q, want it to contain %q", resultText(res), want)
+				}
+			}
+		})
+	}
+}
+
 // Regression: "a:b" and "a_b" both sanitize to "a_b". The first task in
 // task-list order keeps the name (go-task lists root tasks before namespaced
 // ones, so the task literally named "a_b" wins); the other is reported.

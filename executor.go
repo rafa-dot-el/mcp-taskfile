@@ -16,8 +16,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// abandonAfter is how long RunTask waits for go-task once the context has
+// ended. go-task kills a signalled process after 2s, but a child of that process
+// can hold the output pipe open for longer.
+const abandonAfter = 2500 * time.Millisecond
+
 // RunTask executes a single task by its Taskfile name (not the sanitized tool name), capturing its output.
 // A timeout > 0 bounds the run; on expiry the task's processes are killed via the context.
+// It returns at most abandonAfter after the context ends, with the output so far.
 func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string]string, timeout time.Duration, logger *slog.Logger) (*mcp.CallToolResult, error) {
 	var stdout, stderr syncBuffer
 
@@ -58,7 +64,8 @@ func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string
 
 	logger.Debug("executing task", "task", taskName, "dir", dir, "cli_args", cliArgs)
 
-	if err := e.RunTask(ctx, call); err != nil {
+	run := func() error { return e.RunTask(ctx, call) }
+	if err := waitWithGrace(ctx, abandonAfter, run); err != nil {
 		output := combineOutput(stdout.Bytes(), stderr.Bytes())
 		errMsg := fmt.Sprintf("task %q failed: %v\n\n%s", taskName, err, output)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -82,6 +89,26 @@ func RunTask(ctx context.Context, dir, taskName, cliArgs string, vars map[string
 			&mcp.TextContent{Text: output},
 		},
 	}, nil
+}
+
+// waitWithGrace returns the result of run. If run is still going grace after ctx
+// ended, it returns ctx's error and leaves run to finish on its own.
+func waitWithGrace(ctx context.Context, grace time.Duration, run func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(grace):
+		return ctx.Err()
+	}
 }
 
 // syncBuffer is a bytes.Buffer safe for concurrent use: go-task runs deps in
