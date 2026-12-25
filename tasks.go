@@ -252,14 +252,19 @@ func requestMeta(req mcp.Request) map[string]any {
 
 // runTool runs a tools/call detached from its request, so that the run can go
 // on as a task. Until the handoff, cancelling the request cancels the run.
+// Stopping the server cancels it at any time.
 func (s *Server) runTool(ctx context.Context, method string, req mcp.Request, next mcp.MethodHandler) (mcp.Result, error) {
 	type outcome struct {
 		result mcp.Result
 		err    error
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stopWithServer := context.AfterFunc(s.life, cancel)
 	done := make(chan outcome, 1)
+	s.runs.Add(1)
 	go func() {
+		defer s.runs.Done()
+		defer stopWithServer()
 		defer cancel()
 		result, err := next(runCtx, method, req)
 		done <- outcome{result, err}

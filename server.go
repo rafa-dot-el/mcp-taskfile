@@ -19,6 +19,9 @@ var version = "dev" // set at build time: -ldflags "-X main.version=..."
 // defaultTaskTimeout bounds a single tool call unless --task-timeout overrides it.
 const defaultTaskTimeout = time.Hour
 
+// shutdownGrace is how long Run waits for cancelled runs to end.
+const shutdownGrace = 3 * time.Second
+
 // Server wraps the MCP server and manages dynamic tool registration from Taskfile tasks.
 type Server struct {
 	mcp    *mcp.Server
@@ -29,7 +32,11 @@ type Server struct {
 	// handoff is how long a call of a client with the Tasks extension runs
 	// before it is answered with a task handle.
 	handoff time.Duration
-	// tasks holds the runs that were answered with a task handle.
+	// life ends when the server stops, and every run ends with it.
+	life     context.Context
+	stopRuns context.CancelFunc
+	runs     sync.WaitGroup
+	// handles holds the runs that were answered with a task handle.
 	handles taskStore
 
 	mu       sync.Mutex
@@ -52,6 +59,7 @@ func NewServer(dir string, logger *slog.Logger) *Server {
 		taskTimeout: defaultTaskTimeout,
 		handoff:     taskHandoff,
 	}
+	s.life, s.stopRuns = context.WithCancel(context.Background())
 	s.registerTasks()
 	return s
 }
@@ -188,9 +196,32 @@ func (s *Server) logCollisions(collisions []ToolNameCollision) {
 	}
 }
 
-// Run starts the stdio MCP transport. Blocks until the client disconnects.
+// Run serves MCP over stdio until the client disconnects or ctx ends, then
+// cancels every run. A stop requested through ctx is not an error.
 func (s *Server) Run(ctx context.Context) error {
-	return s.mcp.Run(ctx, newStdioTransport(os.Stdin, os.Stdout))
+	// The SDK waits for calls in flight before it returns, so their runs are
+	// cancelled as soon as ctx ends. A disconnect cancels them by itself.
+	context.AfterFunc(ctx, s.stopRuns)
+	err := s.mcp.Run(ctx, newStdioTransport(os.Stdin, os.Stdout))
+	s.stopRuns()
+	s.waitRuns(shutdownGrace)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// waitRuns returns when every run has ended, or after grace.
+func (s *Server) waitRuns(grace time.Duration) {
+	ended := make(chan struct{})
+	go func() {
+		s.runs.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(grace):
+	}
 }
 
 func tasksChanged(old, new_ []TaskInfo) bool {

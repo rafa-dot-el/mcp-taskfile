@@ -92,6 +92,7 @@ The server supports the MCP Tasks extension =io.modelcontextprotocol/tasks=. The
 - *Poll:* =tasks/get= returns =working=, then =completed= with the tool result. A failing or timed-out task is =completed= with =isError: true=. =pollIntervalMs= is 2000.
 - *Cancel:* =tasks/cancel= marks the task =cancelled= and stops the run.
 - *Retention:* tasks and their output are kept in memory until the server exits. They do not survive a restart.
+- *Server stop:* SIGINT, SIGTERM and a client disconnect cancel every run. The server waits up to 3 s for the runs to end.
 - *Known limit:* stopping a run signals the direct process of the command (SIGINT, then SIGKILL after 2 s). Processes it started can survive, as with =--task-timeout=.
 - *Not supported:* =notifications/tasks= and partial output of a running task.
 
