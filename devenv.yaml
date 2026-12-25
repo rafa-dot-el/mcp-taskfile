@@ -3,7 +3,7 @@
 # fails on drift.
 inputs:
   nixpkgs:
-    url: github:NixOS/nixpkgs/cdaea047fcab9e534ffff5011e32872ec500665d
+    url: github:NixOS/nixpkgs/5c341d8faa25f206d14cf63ca6111cd6d7dae062
   git-hooks:
     url: github:cachix/git-hooks.nix
     inputs:
