@@ -449,6 +449,26 @@ func TestWatcherRefreshesWatchSetWhenSourceGraphChangesWithoutToolChanges(t *tes
 	})
 }
 
+func TestServerReloadKeepsSourceFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Taskfile.yml"), "version: \"3\"\nincludes: {i: ./inc.yml}\n")
+	writeFile(t, filepath.Join(dir, "inc.yml"), "version: \"3\"\ntasks: {one: {desc: d}}\n")
+	srv := NewServer(dir, testLogger())
+	if err := srv.LoadTools(); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(dir, "inc.yml"), "version: \"3\"\ntasks: {two: {desc: d}}\n")
+	if changed, err := srv.ReloadTools(); err != nil || !changed {
+		t.Fatalf("ReloadTools() = %v, %v", changed, err)
+	}
+
+	if bases := fileBases(srv.SourceFiles()); !bases["Taskfile.yml"] || !bases["inc.yml"] {
+		t.Errorf("source files after reload = %v", srv.SourceFiles())
+	}
+}
+
 func TestServerReloadNotifiesConnectedClient(t *testing.T) {
 	dir := t.TempDir()
 	copyFile(t, filepath.Join("testdata", "Taskfile.yml"), filepath.Join(dir, "Taskfile.yml"))

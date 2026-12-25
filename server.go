@@ -90,17 +90,14 @@ func (s *Server) ReloadTools() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	changed := tasksChanged(s.tasks, parsed.Tasks)
-	s.sources = append([]string(nil), parsed.TaskfilePaths...)
-	if changed {
-		s.logCollisions(parsed.Collisions)
-	}
-
-	if !changed {
+	if !tasksChanged(s.tasks, parsed.Tasks) {
+		s.sources = append([]string(nil), parsed.TaskfilePaths...)
 		return false, nil
 	}
 
 	s.replaceToolsLocked(parsed.Tasks)
+	s.sources = append([]string(nil), parsed.TaskfilePaths...)
+	s.logCollisions(parsed.Collisions)
 
 	s.logger.Info("tools reloaded", "count", len(parsed.Tasks), "dir", s.dir)
 	return true, nil
