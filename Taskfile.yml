@@ -22,6 +22,7 @@ vars:
     combineOutput parseLogLevel renderLogLevel sanitizeToolName dedupeToolNames
     tasksChanged normalizedTaskInfo taskInfoEqual normalizeTaskfilePath
     shouldReloadForEvent isRootTaskfileName removedNames
+    declaresTasks finishTask cancelTask wireTask rejectTaskListen
 
 tasks:
   default:

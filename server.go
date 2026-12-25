@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -16,7 +17,7 @@ import (
 var version = "dev" // set at build time: -ldflags "-X main.version=..."
 
 // defaultTaskTimeout bounds a single tool call unless --task-timeout overrides it.
-const defaultTaskTimeout = 5 * time.Minute
+const defaultTaskTimeout = time.Hour
 
 // Server wraps the MCP server and manages dynamic tool registration from Taskfile tasks.
 type Server struct {
@@ -25,6 +26,11 @@ type Server struct {
 	dir    string
 	// taskTimeout bounds one tool call (task run); 0 means no bound.
 	taskTimeout time.Duration
+	// handoff is how long a call of a client with the Tasks extension runs
+	// before it is answered with a task handle.
+	handoff time.Duration
+	// tasks holds the runs that were answered with a task handle.
+	handles taskStore
 
 	mu       sync.Mutex
 	tasks    []TaskInfo
@@ -39,12 +45,15 @@ func NewServer(dir string, logger *slog.Logger) *Server {
 		Version: version,
 	}, nil)
 
-	return &Server{
+	s := &Server{
 		mcp:         mcpServer,
 		logger:      logger,
 		dir:         dir,
 		taskTimeout: defaultTaskTimeout,
+		handoff:     taskHandoff,
 	}
+	s.registerTasks()
+	return s
 }
 
 // LoadTools parses the Taskfile and registers all public tasks as MCP tools.
@@ -181,7 +190,7 @@ func (s *Server) logCollisions(collisions []ToolNameCollision) {
 
 // Run starts the stdio MCP transport. Blocks until the client disconnects.
 func (s *Server) Run(ctx context.Context) error {
-	return s.mcp.Run(ctx, &mcp.StdioTransport{})
+	return s.mcp.Run(ctx, newStdioTransport(os.Stdin, os.Stdout))
 }
 
 func tasksChanged(old, new_ []TaskInfo) bool {

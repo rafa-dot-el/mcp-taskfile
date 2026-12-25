@@ -78,14 +78,29 @@ Every binary is a static pure-Go build (=CGO_ENABLED=0=). The test suite runs on
 - *Output:* a successful call returns the task's stdout, followed by a =[stderr]= section when the task wrote to stderr. A failing task returns a tool error with the exit status and the same output.
 - *Reload:* the Taskfile and every included Taskfile are watched. A broken edit keeps the last good tool set.
 - *Name clashes:* =a:b= and =a_b= both map to =a_b=. The first task in task-list order wins (root tasks before namespaced ones); the other is logged as a warning.
-- *Timeout:* each call is limited by =--task-timeout=. On expiry the task is killed and the tool returns an error naming the timeout.
+- *Timeout:* each run is limited by =--task-timeout=, one hour by default. On expiry the task is killed and the tool returns an error naming the timeout. A client without the Tasks extension waits that long on a task that hangs, unless it cancels the call.
+
+* Long-running tasks
+
+The server supports the MCP Tasks extension =io.modelcontextprotocol/tasks=. There is nothing to configure: the client declares it on each request.
+
+| Client                          | A call that runs 20 s or less | A call that runs longer                  |
+|---------------------------------+-------------------------------+------------------------------------------|
+| declares the extension          | the tool result               | a task handle at 20 s; the run goes on   |
+| does not declare the extension  | the tool result               | the tool result, when the run ends       |
+
+- *Poll:* =tasks/get= returns =working=, then =completed= with the tool result. A failing or timed-out task is =completed= with =isError: true=. =pollIntervalMs= is 2000.
+- *Cancel:* =tasks/cancel= marks the task =cancelled= and stops the run.
+- *Retention:* tasks and their output are kept in memory until the server exits. They do not survive a restart.
+- *Known limit:* stopping a run signals the direct process of the command (SIGINT, then SIGKILL after 2 s). Processes it started can survive, as with =--task-timeout=.
+- *Not supported:* =notifications/tasks= and partial output of a running task.
 
 * Options
 
 | Flag / variable           | Meaning                                                        |
 |---------------------------+----------------------------------------------------------------|
 | =--dir PATH=              | directory holding the Taskfile (default: current directory)    |
-| =--task-timeout DURATION= | per-call limit, e.g. =90s=, =10m= (default =5m=, =0= disables) |
+| =--task-timeout DURATION= | per-run limit, e.g. =90s=, =10m= (default =1h=, =0= disables)  |
 | =--version=               | print the version and exit                                     |
 | =MCP_TASKFILE_LOG_LEVEL=  | =trace=, =debug=, =info=, =warn=, =error=, =crit=              |
 
