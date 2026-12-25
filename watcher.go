@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"time"
@@ -9,15 +10,21 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-const debounceInterval = 500 * time.Millisecond
+const (
+	debounceInterval = 500 * time.Millisecond
+	// retryInterval spaces reload attempts while the last one failed. A missing
+	// include is in no watched directory, so no event announces its creation.
+	retryInterval = time.Second
+)
 
 // Watcher monitors a Taskfile for changes and triggers tool reload.
 type Watcher struct {
 	server       *Server
 	rootDir      string
 	logger       *slog.Logger
-	watchedDirs  map[string]struct{}
 	watchedFiles map[string]struct{}
+	// lastFailure is the error of the last reload, empty if it succeeded.
+	lastFailure string
 }
 
 // NewWatcher creates a file watcher for the workspace root and any contributing
@@ -32,7 +39,6 @@ func NewWatcher(server *Server, dir string, logger *slog.Logger) *Watcher {
 		server:       server,
 		rootDir:      rootDir,
 		logger:       logger,
-		watchedDirs:  make(map[string]struct{}),
 		watchedFiles: make(map[string]struct{}),
 	}
 }
@@ -53,37 +59,28 @@ func (w *Watcher) Run(ctx context.Context) {
 
 	w.logger.Info("watching taskfiles for changes", "dir", w.rootDir)
 
-	var (
-		timer  *time.Timer
-		timerC <-chan time.Time
-	)
+	// The first reload runs at once: it finds a failed initial load, and any
+	// change made before the watches were in place.
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				stopTimer(timer)
-			}
 			return
 
 		case event, ok := <-watcher.Events:
 			if !ok {
 				return
 			}
-			if !w.shouldReloadForEvent(event) {
-				continue
-			}
-
-			if timer != nil {
-				stopTimer(timer)
+			if w.shouldReloadForEvent(event) {
 				timer.Reset(debounceInterval)
-			} else {
-				timer = time.NewTimer(debounceInterval)
 			}
-			timerC = timer.C
 
-		case <-timerC:
-			timerC = nil
-			w.reload(watcher)
+		case <-timer.C:
+			if !w.tryReload(watcher) {
+				timer.Reset(retryInterval)
+			}
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
@@ -94,19 +91,36 @@ func (w *Watcher) Run(ctx context.Context) {
 	}
 }
 
-func (w *Watcher) reload(watcher *fsnotify.Watcher) {
+// tryReload reloads and reports whether it succeeded. A failure that repeats is
+// logged as an error once.
+func (w *Watcher) tryReload(watcher *fsnotify.Watcher) bool {
+	err := w.reload(watcher)
+	if err == nil {
+		w.lastFailure = ""
+		return true
+	}
+
+	level := slog.LevelError
+	if err.Error() == w.lastFailure {
+		level = slog.LevelDebug
+	}
+	w.lastFailure = err.Error()
+	w.logger.Log(context.Background(), level, "failed to reload taskfile", "dir", w.rootDir, "err", err)
+	return false
+}
+
+func (w *Watcher) reload(watcher *fsnotify.Watcher) error {
 	changed, err := w.server.ReloadTools()
 	if err != nil {
-		w.logger.Error("failed to reload taskfile", "dir", w.rootDir, "err", err)
-		return
+		return err
 	}
 	if err := w.refreshWatchSet(watcher); err != nil {
-		w.logger.Error("failed to refresh taskfile watch set", "dir", w.rootDir, "err", err)
-		return
+		return fmt.Errorf("refreshing the watch set: %w", err)
 	}
 	if changed {
 		w.logger.Info("taskfile changed, tools updated", "dir", w.rootDir)
 	}
+	return nil
 }
 
 func (w *Watcher) refreshWatchSet(watcher *fsnotify.Watcher) error {
@@ -124,16 +138,15 @@ func (w *Watcher) refreshWatchSet(watcher *fsnotify.Watcher) error {
 		nextDirs[filepath.Dir(normalized)] = struct{}{}
 	}
 
+	// Add every directory each time: a deleted directory loses its watch, and
+	// one recreated at the same path needs a new one.
 	for dir := range nextDirs {
-		if _, alreadyWatching := w.watchedDirs[dir]; alreadyWatching {
-			continue
-		}
 		if err := watcher.Add(dir); err != nil {
 			return err
 		}
 	}
 
-	for dir := range w.watchedDirs {
+	for _, dir := range watcher.WatchList() {
 		if _, keep := nextDirs[dir]; keep {
 			continue
 		}
@@ -142,7 +155,6 @@ func (w *Watcher) refreshWatchSet(watcher *fsnotify.Watcher) error {
 		}
 	}
 
-	w.watchedDirs = nextDirs
 	w.watchedFiles = nextFiles
 	return nil
 }
@@ -166,16 +178,4 @@ func (w *Watcher) shouldReloadForEvent(event fsnotify.Event) bool {
 
 func isRootTaskfileName(name string) bool {
 	return name == "Taskfile.yml" || name == "Taskfile.yaml"
-}
-
-func stopTimer(timer *time.Timer) {
-	if timer == nil {
-		return
-	}
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
 }

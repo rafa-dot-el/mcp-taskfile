@@ -81,7 +81,9 @@ func (s *Server) ReloadTools() (bool, error) {
 
 			changed := len(s.tasks) > 0
 			s.clearToolsLocked()
-			s.logger.Info("taskfile disappeared, tools cleared", "dir", s.dir)
+			if changed {
+				s.logger.Info("taskfile disappeared, tools cleared", "dir", s.dir)
+			}
 			return changed, nil
 		}
 		return false, err

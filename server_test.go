@@ -449,6 +449,57 @@ func TestWatcherRefreshesWatchSetWhenSourceGraphChangesWithoutToolChanges(t *tes
 	})
 }
 
+// An included directory that is replaced, as by a branch switch, stays watched.
+func TestWatcherWatchesRecreatedIncludeDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inc := filepath.Join(dir, "inc", "Taskfile.yml")
+	writeFile(t, filepath.Join(dir, "Taskfile.yml"), "version: \"3\"\nincludes: {i: ./inc}\n")
+	writeFile(t, inc, taskfileWith("one"))
+	srv := startWatchedServer(t, dir)
+
+	if err := os.RemoveAll(filepath.Dir(inc)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, inc, taskfileWith("two"))
+	waitForTool(t, srv, "i_two")
+
+	writeFile(t, inc, taskfileWith("three"))
+	waitForTool(t, srv, "i_three")
+}
+
+// An include whose file is missing keeps the last good tools until it exists.
+func TestWatcherLoadsIncludeCreatedLater(t *testing.T) {
+	t.Parallel()
+	const root = "version: \"3\"\nincludes: {i: ./inc}\ntasks: {r: {desc: r}}\n"
+
+	cases := []struct {
+		name string
+		// before is the root Taskfile the server starts with.
+		before string
+		want   []string
+	}{
+		{name: "added while running", before: "version: \"3\"\ntasks: {r: {desc: r}}\n", want: []string{"r"}},
+		{name: "missing at startup", before: root},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "Taskfile.yml"), tc.before)
+			srv := startWatchedServer(t, dir)
+
+			writeFile(t, filepath.Join(dir, "Taskfile.yml"), root)
+			assertConditionStaysTrue(t, 800*time.Millisecond, func() bool {
+				return equalStringSlices(currentToolKeys(srv), tc.want)
+			})
+
+			writeFile(t, filepath.Join(dir, "inc", "Taskfile.yml"), taskfileWith("late"))
+			waitForTool(t, srv, "i_late")
+		})
+	}
+}
+
 func TestServerReloadKeepsSourceFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -525,6 +576,33 @@ func TestServerReloadNotifiesConnectedClient(t *testing.T) {
 		default:
 			return false
 		}
+	})
+}
+
+// taskfileWith returns a Taskfile with one public task.
+func taskfileWith(task string) string {
+	return "version: \"3\"\ntasks: {" + task + ": {desc: d}}\n"
+}
+
+// startWatchedServer loads dir, ignoring a load error as main does, and watches
+// it until the test ends.
+func startWatchedServer(t *testing.T, dir string) *Server {
+	t.Helper()
+	srv := NewServer(dir, testLogger())
+	if err := srv.LoadTools(); err != nil {
+		t.Log("load:", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startWatcher(t, ctx, srv, dir)
+	t.Cleanup(func() { stopWatcher(t, cancel, done) })
+	return srv
+}
+
+func waitForTool(t *testing.T, srv *Server, name string) {
+	t.Helper()
+	waitForCondition(t, 3*time.Second, func() bool {
+		_, ok := taskByName(currentTasks(srv), name)
+		return ok
 	})
 }
 
